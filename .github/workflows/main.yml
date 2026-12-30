@@ -5,20 +5,64 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
       - uses: actions/setup-java@v4
-        with: { distribution: 'temurin', java-version: '17' }
-      - run: |
-          mkdir -p www
-          cp *.html www/index.html
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "ChromaBlock" "com.chromablock.game" --web-dir=www
-          npx cap add android
-          npx cap sync android
-          cd android && chmod +x gradlew && ./gradlew assembleDebug
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Make Android project
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, base64, sys
+          found = sorted(glob.glob('**/*.html', recursive=True), key=lambda p: ('play' not in p.lower(), 'chroma' not in p.lower(), p))
+          if not found:
+              sys.exit('No .html file found. Upload ChromaBlock_play.html to the repository.')
+          html = open(found[0], encoding='utf-8').read()
+          print('Using', found[0])
+          def put(path, data):
+              path = 'apk/' + path
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              open(path, 'wb').write(data if isinstance(data, bytes) else data.encode())
+          put('settings.gradle', "pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}\ndependencyResolutionManagement{repositories{google();mavenCentral()}}\ninclude ':app'\n")
+          put('build.gradle', "plugins{id 'com.android.application' version '8.7.3' apply false}\n")
+          put('app/build.gradle', "plugins{id 'com.android.application'}\nandroid{\n namespace 'com.chromablock.game'\n compileSdk 35\n defaultConfig{applicationId 'com.chromablock.game'; minSdk 24; targetSdk 35; versionCode 1; versionName '1.0'}\n}\n")
+          icon = re.search(r'rel="icon" href="data:image/png;base64,([^"]+)"', html)
+          attr = ''
+          if icon:
+              put('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', base64.b64decode(icon.group(1)))
+              attr = 'android:icon="@mipmap/ic_launcher"'
+          put('app/src/main/AndroidManifest.xml', f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+           <uses-permission android:name="android.permission.INTERNET"/>
+           <application android:label="ChromaBlock" {attr} android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+            <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+           </application>
+          </manifest>
+          ''')
+          put('app/src/main/java/com/chromablock/game/MainActivity.java', '''package com.chromablock.game;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          public class MainActivity extends Activity {
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              WebView web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              setContentView(web);
+              web.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          ''')
+          put('app/src/main/assets/index.html', html)
+          PY
+      - name: Build APK
+        run: gradle -p apk :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: ChromaBlock-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: apk/app/build/outputs/apk/debug/app-debug.apk
